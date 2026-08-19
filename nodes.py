@@ -1,22 +1,31 @@
-# 文件建议：ComfyUI/custom_nodes/my_custom_nodes/save_image_custom.py
-# 或放在单独的文件夹下
-
 import os
 import json
-from PIL import Image, PngImagePlugin
-import numpy as np
-import torch
-from comfy import folder_paths
-import comfy.utils  # 用于一些工具函数，如果没有就去掉相关部分
+import re  # 新增：用于提取文件名中的数字序号
+try:
+    from PIL import Image, PngImagePlugin
+except ImportError:  # ComfyUI supplies these dependencies at runtime.
+    Image = None
+    PngImagePlugin = None
+try:
+    import numpy as np
+except ImportError:
+    np = None
+try:
+    import torch
+except ImportError:
+    torch = None
+try:
+    import folder_paths
+except ImportError:
+    folder_paths = None
+from .artist_mixer import ArtistMixerWithDrag
 
 class SaveImageCustom:
     """
     保存图像到自定义相对目录（相对于 ComfyUI 根目录）
     支持自定义 PNG 压缩质量 (1-9)
+    每个 save_dir 有独立的文件计数器，不会覆盖已有图片
     """
-
-    def __init__(self):
-        self.compress_level = 4  # 默认值，后面会被输入覆盖
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -50,42 +59,56 @@ class SaveImageCustom:
     FUNCTION = "save_images"
     OUTPUT_NODE = True
     CATEGORY = "image/output"
-    DESCRIPTION = "保存图像到指定的相对目录，支持自定义压缩质量"
+    DESCRIPTION = "保存图像到指定的相对目录，支持自定义压缩质量 + 独立计数防覆盖"
 
     def save_images(self, images, save_dir, filename_prefix="ComfyUI", quality=4,
-                     prompt=None, extra_pnginfo=None):
+                    prompt=None, extra_pnginfo=None):
 
-        # 更新压缩等级（来自输入）
+        if folder_paths is None or Image is None or PngImagePlugin is None or np is None:
+            raise RuntimeError("SaveImageCustom requires the ComfyUI runtime dependencies")
+
         compress_level = max(1, min(9, int(quality)))
 
-        # 构建完整保存路径：ComfyUI 根目录 + 用户指定的相对路径
-        comfy_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # 通常是 ComfyUI/
-        # 更可靠的方式：使用 folder_paths 的 output_directory 作为基准，然后向上走一级再拼接
-        # 但为了简单，这里直接用 os.path 拼接相对路径
+        comfy_root = folder_paths.base_path
         full_output_folder = os.path.normpath(os.path.join(comfy_root, save_dir))
-
-        # 确保目录存在
         os.makedirs(full_output_folder, exist_ok=True)
 
-        # 获取保存路径信息（借用原函数的命名逻辑）
-        # 注意：这里我们不完全依赖 get_save_image_path，因为它强制基于 output_directory
-        # 我们只借用它的命名逻辑（计数、子文件夹等），但文件夹用我们自己的
-        _, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+        # === 新增：计算当前文件夹的最大序号 ===
+        counter = 1  # 默认从 1 开始
+        existing_files = [f for f in os.listdir(full_output_folder) if f.lower().endswith('.png')]
+        
+        if existing_files:
+            max_num = 0
+            pattern = re.compile(r'_(\d{5})_')  # 匹配 _00001_ 这种格式
+            for fname in existing_files:
+                match = pattern.search(fname)
+                if match:
+                    num = int(match.group(1))
+                    if num > max_num:
+                        max_num = num
+            if max_num > 0:
+                counter = max_num + 1
+
+        # 借用原函数获取基础文件名（带日期/prefix 处理，但不用它的 counter 和 subfolder）
+        _, filename, _, _, _ = folder_paths.get_save_image_path(
             filename_prefix,
-            folder_paths.get_output_directory(),  # 这里只是借用命名逻辑，不用它的路径
-            images[0].shape[1], images[0].shape[0]
+            folder_paths.get_output_directory(),  # 只借命名逻辑
+            images[0].shape[1] if images.shape[0] > 0 else 512,
+            images[0].shape[0] if images.shape[0] > 0 else 512
         )
+
+        # 计算前端显示用的 subfolder（支持 ../ 路径）
+        output_dir = folder_paths.get_output_directory()
+        ui_subfolder = os.path.relpath(full_output_folder, output_dir)
 
         results = []
 
+        current_counter = counter  # 本次执行的起始点
+
         for batch_number, image in enumerate(images):
-            # tensor -> numpy -> PIL
             i = 255. * image.cpu().numpy()
             img = Image.fromarray(np.clip(i, 0, 255).astype(np.uint8))
 
-            # 元数据
-            metadata = None
-            # 如果你不想保存元数据，可以在这里加条件跳过
             metadata = PngImagePlugin.PngInfo()
             if prompt is not None:
                 metadata.add_text("prompt", json.dumps(prompt))
@@ -93,42 +116,35 @@ class SaveImageCustom:
                 for key in extra_pnginfo:
                     metadata.add_text(key, json.dumps(extra_pnginfo[key]))
 
-            # 文件名处理（支持 %batch_num% 占位符）
             filename_with_batch = filename.replace("%batch_num%", str(batch_number))
-            file = f"{filename_with_batch}_{counter:05}_.png"
+            file = f"{filename_with_batch}_{current_counter:05}_.png"
 
             full_path = os.path.join(full_output_folder, file)
 
-            # 保存
             img.save(
                 full_path,
                 pnginfo=metadata,
                 compress_level=compress_level,
-                optimize=True  # 可选：进一步优化
+                optimize=True
             )
 
-            # 收集结果给前端显示（相对路径显示更友好）
-            rel_path = os.path.relpath(full_path, comfy_root)
             results.append({
                 "filename": file,
-                "subfolder": save_dir,  # 前端显示用
+                "subfolder": ui_subfolder,
                 "type": "output"
             })
 
-            counter += 1
+            current_counter += 1  # 递增，用于 batch 或下次执行
 
-        # 返回给 UI 显示刚保存的图片
         return { "ui": { "images": results } }
 
 
-# 导出（必须的）
 NODE_CLASS_MAPPINGS = {
-    "SaveImageCustom": SaveImageCustom
+    "SaveImageCustom": SaveImageCustom,
+    "artist_mixer_with_drag": ArtistMixerWithDrag,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "SaveImageCustom": "保存图像 - 自定义目录+质量"
+    "SaveImageCustom": "CustomSaveImageYuri",
+    "artist_mixer_with_drag": "artist_mixer_with_drag",
 }
-
-# 如果你把这个文件放在单独文件夹下，需要 __init__.py
-# from .save_image_custom import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
