@@ -19,6 +19,7 @@ try:
 except ImportError:
     folder_paths = None
 from .artist_mixer import ArtistMixerWithDrag
+from .watermark_inverse import TranslucentWatermarkInverseBlend
 
 class SaveImageCustom:
     """
@@ -142,9 +143,11 @@ class SaveImageCustom:
 NODE_CLASS_MAPPINGS = {
     "SaveImageCustom": SaveImageCustom,
     "artist_mixer_with_drag": ArtistMixerWithDrag,
+    "TranslucentWatermarkInverseBlend": TranslucentWatermarkInverseBlend,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "SaveImageCustom": "CustomSaveImageYuri",
     "artist_mixer_with_drag": "artist_mixer_with_drag",
+    "TranslucentWatermarkInverseBlend": "Translucent Watermark Inverse Blend (Yuri)",
 }

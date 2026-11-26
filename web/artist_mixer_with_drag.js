@@ -23,10 +23,14 @@ function installStyles() {
             width: 100%;
             min-height: 46px;
             overflow: hidden;
+            pointer-events: none;
             padding: 7px 8px 8px;
             color: #e5e7eb;
             background: #20252d;
             font: 13px sans-serif;
+        }
+        .dom-widget:has(.artist-mixer-editor) {
+            pointer-events: none !important;
         }
         .artist-mixer-toolbar {
             display: flex;
@@ -44,6 +48,7 @@ function installStyles() {
             letter-spacing: .1px;
         }
         .artist-mixer-button {
+            pointer-events: auto;
             border: 1px solid #566273;
             border-radius: 4px;
             padding: 4px 9px;
@@ -99,6 +104,7 @@ function installStyles() {
             box-sizing: border-box;
             width: 100%;
             min-width: 0;
+            pointer-events: auto;
             height: 26px;
             border: 1px solid #566273;
             border-radius: 4px;
@@ -117,6 +123,7 @@ function installStyles() {
             justify-content: center;
             width: 30px;
             height: 26px;
+            pointer-events: auto;
             border: 0;
             padding: 0;
             color: #aeb9c6;
@@ -181,6 +188,7 @@ function installStyles() {
         .artist-mixer-range-value { color: #e5e7eb; font-variant-numeric: tabular-nums; }
         .artist-mixer-track {
             position: relative;
+            pointer-events: auto;
             height: 14px;
             margin: 0 8px;
             border: 1px solid #687586;
@@ -286,6 +294,12 @@ function parseItems(value) {
     return parsed.map(normaliseItem);
 }
 
+function isArtistMixerNode(node) {
+    return node?.constructor?.comfyClass === NODE_NAME
+        || node?.comfyClass === NODE_NAME
+        || node?.type === NODE_NAME;
+}
+
 function formatRangeValue(value, step) {
     return step < 1 ? Number(value).toFixed(2) : String(Math.round(value));
 }
@@ -359,17 +373,22 @@ function createRangeSlider({ label, min, max, step, values, onChange }) {
         const drag = activeDrag;
         activeDrag = null;
         window.removeEventListener("pointermove", drag.move);
-        window.removeEventListener("pointerup", drag.end);
-        window.removeEventListener("pointercancel", drag.end);
+        window.removeEventListener("pointerup", drag.end, true);
+        window.removeEventListener("pointercancel", drag.end, true);
         document.removeEventListener("mouseup", drag.mouseEnd);
         window.removeEventListener("blur", drag.blurEnd);
         document.removeEventListener("visibilitychange", drag.visibilityEnd);
+        drag.pointerTarget?.removeEventListener("lostpointercapture", drag.lostCapture);
         if (drag.pointerTarget?.releasePointerCapture && drag.pointerTarget.hasPointerCapture?.(drag.pointerId)) {
             drag.pointerTarget.releasePointerCapture(drag.pointerId);
         }
     }
 
     function startDrag(index, event) {
+        if (!event.isPrimary || event.button !== 0) {
+            finishDrag();
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
         const move = (moveEvent) => {
@@ -383,6 +402,7 @@ function createRangeSlider({ label, min, max, step, values, onChange }) {
         const visibilityEnd = () => {
             if (document.hidden) finishDrag();
         };
+        const lostCapture = () => finishDrag();
         finishDrag();
         activeDrag = {
             pointerId: event.pointerId,
@@ -392,13 +412,15 @@ function createRangeSlider({ label, min, max, step, values, onChange }) {
             mouseEnd,
             blurEnd,
             visibilityEnd,
+            lostCapture,
         };
         window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", end);
-        window.addEventListener("pointercancel", end);
+        window.addEventListener("pointerup", end, true);
+        window.addEventListener("pointercancel", end, true);
         document.addEventListener("mouseup", mouseEnd);
         window.addEventListener("blur", blurEnd);
         document.addEventListener("visibilitychange", visibilityEnd);
+        event.currentTarget?.addEventListener?.("lostpointercapture", lostCapture);
         if (event.currentTarget?.setPointerCapture && event.pointerId != null) {
             event.currentTarget.setPointerCapture(event.pointerId);
         }
@@ -446,9 +468,22 @@ function setupNode(node) {
 
     const root = document.createElement("div");
     root.className = "artist-mixer-editor";
+    root.addEventListener("contextmenu", (event) => {
+        const graphCanvas = app.canvas;
+        if (typeof graphCanvas?.processContextMenu !== "function") return;
+        event.preventDefault();
+        event.stopPropagation();
+        graphCanvas.adjustMouseEvent?.(event);
+        graphCanvas.selectNode?.(node);
+        graphCanvas.bringToFront?.(node);
+        graphCanvas.processContextMenu(node, event);
+    });
+    let editorHeight = 46;
     const domWidget = node.addDOMWidget("artist_mixer_editor", "artist_mixer_with_drag", root, {
         serialize: false,
         hideOnZoom: false,
+        getMinHeight: () => editorHeight,
+        getHeight: () => editorHeight,
     });
     const measureEditorHeight = () => {
         const rootStyle = getComputedStyle(root);
@@ -461,14 +496,19 @@ function setupNode(node) {
         return Math.max(46, Math.ceil(height + 2));
     };
     const updateDomWidgetSize = () => {
+        if (!root.isConnected) return false;
+        const domHost = root.closest(".dom-widget");
+        if (domHost) domHost.style.pointerEvents = "none";
         const height = measureEditorHeight();
+        editorHeight = height;
         root.style.setProperty("height", `${height}px`, "important");
         if (domWidget) domWidget.computeSize = () => [420, height];
-        return height;
+        return true;
     };
 
     const editor = {
         items: parseItems(configWidget.value),
+        resizeFrame: 0,
         sync() {
             for (const item of this.items) {
                 const normalised = normaliseItem(item);
@@ -482,8 +522,10 @@ function setupNode(node) {
             node.graph?.setDirtyCanvas(true, true);
         },
         resize() {
-            requestAnimationFrame(() => {
-                updateDomWidgetSize();
+            if (this.resizeFrame) cancelAnimationFrame(this.resizeFrame);
+            this.resizeFrame = requestAnimationFrame(() => {
+                this.resizeFrame = 0;
+                if (!updateDomWidgetSize()) return;
                 const computed = node.computeSize();
                 node.setSize([
                     Math.max(420, computed[0]),
@@ -630,7 +672,15 @@ function setupNode(node) {
         },
     };
     node.__artistMixerEditor = editor;
-    editor.render();
+    const resizeObserver = new ResizeObserver(() => editor.resize());
+    resizeObserver.observe(root);
+    const originalRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        resizeObserver.disconnect();
+        if (editor.resizeFrame) cancelAnimationFrame(editor.resizeFrame);
+        return originalRemoved?.apply(this, arguments);
+    };
+    editor.render(false);
 }
 
 app.registerExtension({
@@ -652,5 +702,13 @@ app.registerExtension({
             this.__artistMixerEditor?.load();
             return result;
         };
+    },
+    nodeCreated(node) {
+        if (isArtistMixerNode(node)) setupNode(node);
+    },
+    loadedGraphNode(node) {
+        if (!isArtistMixerNode(node)) return;
+        setupNode(node);
+        node.__artistMixerEditor?.load();
     },
 });
