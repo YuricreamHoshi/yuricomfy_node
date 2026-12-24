@@ -18,8 +18,11 @@ try:
     import folder_paths
 except ImportError:
     folder_paths = None
+from . import cloud_generate_text
 from .artist_mixer import ArtistMixerWithDrag
 from .watermark_inverse import TranslucentWatermarkInverseBlend
+from .watermark_v4 import AdaptiveWatermarkRestore
+from .watermark_refine import WatermarkManualROIPrep, WatermarkManualQwenStitch
 
 class SaveImageCustom:
     """
@@ -144,10 +147,18 @@ NODE_CLASS_MAPPINGS = {
     "SaveImageCustom": SaveImageCustom,
     "artist_mixer_with_drag": ArtistMixerWithDrag,
     "TranslucentWatermarkInverseBlend": TranslucentWatermarkInverseBlend,
+    "AdaptiveWatermarkRestore": AdaptiveWatermarkRestore,
+    "WatermarkManualROIPrep": WatermarkManualROIPrep,
+    "WatermarkManualQwenStitch": WatermarkManualQwenStitch,
+    cloud_generate_text.NODE_ID: cloud_generate_text.YuriCloudGenerateText,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "SaveImageCustom": "CustomSaveImageYuri",
     "artist_mixer_with_drag": "artist_mixer_with_drag",
     "TranslucentWatermarkInverseBlend": "Translucent Watermark Inverse Blend (Yuri)",
+    "AdaptiveWatermarkRestore": "Adaptive Watermark Restore (v4.0 Dual-Path)",
+    "WatermarkManualROIPrep": "Watermark Manual ROI Prep (局部精修预处理)",
+    "WatermarkManualQwenStitch": "Watermark Manual Qwen Stitch (Qwen亚像素回贴)",
+    cloud_generate_text.NODE_ID: cloud_generate_text.DISPLAY_NAME,
 }
